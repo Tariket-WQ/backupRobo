@@ -57,11 +57,9 @@ function startPolicyServer() {
   if (policyServer) return
 
   policyServer = net.createServer((socket) => {
-    console.log('[proxy] Policy request on port ' + POLICY_PORT)
     socket.on('data', (data) => {
       const str = data.toString('utf8')
       if (str.indexOf('policy-file-request') !== -1) {
-        console.log('[proxy] Serving cross-domain policy (port 843)')
         socket.write(POLICY_RESPONSE)
         socket.end()
       }

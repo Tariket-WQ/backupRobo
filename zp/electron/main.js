@@ -33,6 +33,10 @@ const injector   = require('./injector')
 const hotkeys    = require('./hotkeys')
 const radar      = require('./radar')
 const gameProxy  = require('./game-proxy')
+const worldNavigator = require('./world-navigator')
+const createCentralService = require('./central-service')
+const createSwfEventService = require('./swf-event-service')
+const createNavigationService = require('./navigation-service')
 
 // URL do jogo — igual ao PSClient original
 const TARGET_URL = 'https://www.piratestorm.com'
@@ -49,14 +53,207 @@ const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 const flashPath = isDev
   ? path.join(__dirname, '..', 'plugins', 'HCSFP64.dll')
   : path.join(process.resourcesPath, 'plugins', 'HCSFP64.dll')
-
 app.commandLine.appendSwitch('ppapi-flash-path', flashPath)
 app.commandLine.appendSwitch('ppapi-flash-version', '50.0.20.300')
 app.commandLine.appendSwitch('disable-features', 'FlashDeprecationWarning')
 app.commandLine.appendSwitch('allow-outdated-plugins')
+const swfEventService = createSwfEventService({
+  radar,
+  worldNavigator,
+  notifyRenderer,
+  sendOverlayLog: (payload) => {
+    if (!browserView) return
+    try {
+      browserView.webContents.send('radar:overlay-log', payload)
+    } catch (_) {}
+  },
+})
+const navigationService = createNavigationService({
+  worldNavigator,
+  executeGameCommand: executeGameCommand,
+  getPlayerPos: () => gameProxy.getPlayerPos(),
+  notifyRenderer,
+})
+const centralService = createCentralService({
+  app,
+  fs,
+  path,
+  store,
+  radar,
+  worldNavigator,
+  getMainWindow: () => mainWindow,
+  getBrowserView: () => browserView,
+  notifyRenderer,
+  resizeBrowserView,
+  getBrowserInsets: () => browserInsets,
+  setBrowserInsets: (nextInsets) => { browserInsets = nextInsets },
+  shell,
+  dialog,
+  swfEventService,
+})
 
 let mainWindow  = null   // janela principal
 let browserView = null   // browser embutido (≈ QWebEngineView)
+
+function copyDirectoryRecursive(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return false
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true })
+
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true })
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name)
+    const destPath = path.join(destDir, entry.name)
+    if (entry.isDirectory()) {
+      copyDirectoryRecursive(srcPath, destPath)
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath)
+    }
+  }
+  return true
+}
+
+function removePathRecursive(targetPath) {
+  if (!fs.existsSync(targetPath)) return
+  const stat = fs.lstatSync(targetPath)
+  if (stat.isDirectory()) {
+    for (const entry of fs.readdirSync(targetPath)) {
+      removePathRecursive(path.join(targetPath, entry))
+    }
+    fs.rmdirSync(targetPath)
+  } else {
+    fs.unlinkSync(targetPath)
+  }
+}
+
+function removeDirectoryContents(dirPath) {
+  if (!fs.existsSync(dirPath)) return
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = path.join(dirPath, entry.name)
+    removePathRecursive(fullPath)
+  }
+}
+
+function directoryHasEntries(dirPath) {
+  try {
+    return fs.existsSync(dirPath) && fs.readdirSync(dirPath).length > 0
+  } catch (_) {
+    return false
+  }
+}
+
+function getRepoCachePath() {
+  const devCacheDir = path.join(__dirname, '..', 'cache', 'Cache')
+  if (fs.existsSync(devCacheDir)) return devCacheDir
+
+  const devPath = path.join(__dirname, '..', 'cache')
+  if (fs.existsSync(devPath)) return devPath
+
+  const packagedCacheDir = path.join(process.resourcesPath, 'cache', 'Cache')
+  if (fs.existsSync(packagedCacheDir)) return packagedCacheDir
+
+  const packagedPath = path.join(process.resourcesPath, 'cache')
+  if (fs.existsSync(packagedPath)) return packagedPath
+
+  return null
+}
+
+function looksLikeChromiumCacheDir(dirPath) {
+  try {
+    const names = new Set(fs.readdirSync(dirPath))
+    return names.has('index') && [...names].some((name) => /^data_\d+$/.test(name))
+  } catch (_) {
+    return false
+  }
+}
+
+function buildDirectorySignature(dirPath) {
+  const parts = []
+
+  function walk(currentPath, basePath) {
+    const entries = fs.readdirSync(currentPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      const fullPath = path.join(currentPath, entry.name)
+      const relPath = path.relative(basePath, fullPath)
+      if (entry.isDirectory()) {
+        parts.push('dir:' + relPath)
+        walk(fullPath, basePath)
+      } else if (entry.isFile()) {
+        const stat = fs.statSync(fullPath)
+        parts.push(`file:${relPath}:${stat.size}:${stat.mtimeMs}`)
+      }
+    }
+  }
+
+  walk(dirPath, dirPath)
+  return parts.join('|')
+}
+
+function cleanupLegacyRootCacheCopies(sessionRoot) {
+  try {
+    const entries = fs.readdirSync(sessionRoot, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const name = entry.name
+      if (name === 'index' || /^data_\d+$/.test(name) || /^f_[0-9a-f]+$/i.test(name)) {
+        removePathRecursive(path.join(sessionRoot, name))
+      }
+    }
+  } catch (_) {}
+}
+
+function seedSessionCacheFromRepo() {
+  const repoCachePath = getRepoCachePath()
+  if (!repoCachePath) {
+    console.log('[cache] No repo cache found')
+    return
+  }
+
+  const sessionRoot = path.join(app.getPath('userData'), 'Partitions', 'launcher')
+  const seedMarkerPath = path.join(sessionRoot, '.repo-cache-seeded')
+  const repoSignature = buildDirectorySignature(repoCachePath)
+  const sourceIsRawCache = looksLikeChromiumCacheDir(repoCachePath)
+  const targetRoot = sourceIsRawCache ? path.join(sessionRoot, 'Cache') : sessionRoot
+  const previousSignature = fs.existsSync(seedMarkerPath) ? fs.readFileSync(seedMarkerPath, 'utf8') : ''
+
+  if (previousSignature === repoSignature && directoryHasEntries(targetRoot)) {
+    console.log('[cache] Session cache already seeded')
+    return
+  }
+
+  try {
+    fs.mkdirSync(sessionRoot, { recursive: true })
+    if (sourceIsRawCache) {
+      cleanupLegacyRootCacheCopies(sessionRoot)
+      removeDirectoryContents(targetRoot)
+    }
+    copyDirectoryRecursive(repoCachePath, targetRoot)
+    fs.mkdirSync(sessionRoot, { recursive: true })
+    fs.writeFileSync(seedMarkerPath, repoSignature, 'utf8')
+    console.log('[cache] Seeded session cache from', repoCachePath, 'to', targetRoot)
+  } catch (error) {
+    console.warn('[cache] Failed to seed session cache:', error.message)
+  }
+}
+
+function persistSessionCacheToRepo() {
+  const sessionCacheDir = path.join(app.getPath('userData'), 'Partitions', 'launcher', 'Cache')
+  if (!directoryHasEntries(sessionCacheDir)) {
+    console.log('[cache] Session cache is empty, nothing to persist')
+    return
+  }
+
+  const repoCacheRoot = path.join(__dirname, '..', 'cache')
+  const repoCacheDir = path.join(repoCacheRoot, 'Cache')
+
+  try {
+    fs.mkdirSync(repoCacheRoot, { recursive: true })
+    removeDirectoryContents(repoCacheDir)
+    copyDirectoryRecursive(sessionCacheDir, repoCacheDir)
+    console.log('[cache] Persisted session cache from', sessionCacheDir, 'to', repoCacheDir)
+  } catch (error) {
+    console.warn('[cache] Failed to persist session cache:', error.message)
+  }
+}
 
 // ─────────────────────────────────────────────
 // Criação da janela principal
@@ -69,6 +266,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     frame: true,
+    autoHideMenuBar: true,
     title: 'ANZ-AnonymouZ',
     // Cor de fundo sólida evita flash branco ao iniciar
     backgroundColor: '#0f0f13',
@@ -87,10 +285,11 @@ function createWindow() {
   // Carrega a UI React (dev = servidor Vite, prod = dist/)
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173')
-    mainWindow.webContents.openDevTools({ mode: 'detach' })
   } else {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
+
+  mainWindow.setMenuBarVisibility(false)
 
   // Persiste tamanho/posição da janela ao fechar (≈ window.ini)
   mainWindow.on('close', () => {
@@ -98,6 +297,7 @@ function createWindow() {
       store.set('window.bounds', mainWindow.getBounds())
     }
     store.set('window.maximized', mainWindow.isMaximized())
+    persistSessionCacheToRepo()
   })
 
   // .once evita vários resize/move + createBrowserView se ready-to-show disparar de novo (ex.: maximize)
@@ -105,8 +305,11 @@ function createWindow() {
     if (store.get('window.maximized', false)) mainWindow.maximize()
     // Mostra só quando tudo está pronto — evita flash branco inicial
     mainWindow.show()
-    createBrowserView()
-    hotkeys.register(mainWindow, browserView)
+    createBrowserView().then(() => {
+      hotkeys.register(mainWindow, browserView)
+    }).catch((error) => {
+      console.warn('[main] Failed to create browser view:', error.message)
+    })
 
     // Só setBounds manual (sem setAutoResize) — debounce em resize/move
     let boundsTimer = null
@@ -124,7 +327,7 @@ function createWindow() {
 // Equivalente ao QWebEngineView do Qt.
 // Roda em processo separado (igual QtWebEngineProcess.exe).
 // ─────────────────────────────────────────────
-function createBrowserView() {
+async function createBrowserView() {
   if (browserView && mainWindow && !mainWindow.isDestroyed()) {
     try {
       mainWindow.removeBrowserView(browserView)
@@ -229,7 +432,6 @@ function createBrowserView() {
     notifyRenderer('browser:title', { title })
   })
 
-  // Captura console.log do browser — inclui dump HTML para análise
   let htmlDumping = false
   let htmlChunks = []
   browserView.webContents.on('console-message', (_, level, message) => {
@@ -251,7 +453,8 @@ function createBrowserView() {
       htmlChunks.push(message)
       return
     }
-    notifyRenderer('browser:console', { level, message })
+
+    centralService.handleBrowserConsole(level, message)
   })
 
   // Carrega a URL do jogo (persiste via settings, padrão = piratestorm.com)
@@ -260,17 +463,19 @@ function createBrowserView() {
 }
 
 // Altura extra quando um painel está aberto (overlay sobre o BrowserView)
-let panelExtraHeight = 0
+let browserInsets = { top: 44, right: 0, bottom: 22, left: 0 }
 
 function resizeBrowserView() {
   if (!browserView || !mainWindow) return
   const { width, height } = mainWindow.getContentBounds()
-  const topH    = 44 + panelExtraHeight
-  const bottomH = 22
+  const topH = Math.max(0, browserInsets.top || 0)
+  const rightW = Math.max(0, browserInsets.right || 0)
+  const bottomH = Math.max(0, browserInsets.bottom || 0)
+  const leftW = Math.max(0, browserInsets.left || 0)
   browserView.setBounds({
-    x: 0,
+    x: leftW,
     y: topH,
-    width,
+    width: Math.max(0, width - leftW - rightW),
     height: Math.max(0, height - topH - bottomH),
   })
 }
@@ -283,78 +488,51 @@ function resizeBrowserView() {
 // ─────────────────────────────────────────────
 
 // Navegar para uma URL
-ipcMain.handle('browser:navigate', (_, url) => {
-  if (!browserView) return
-  browserView.webContents.loadURL(url)
-})
+ipcMain.handle('browser:navigate', (_, url) => centralService.handleUiInput('browser:navigate', url))
 
 // Recarregar a página
-ipcMain.handle('browser:reload', () => {
-  browserView?.webContents.reload()
-})
+ipcMain.handle('browser:reload', () => centralService.handleUiInput('browser:reload'))
+
+ipcMain.handle('browser:clear-cache-reload', () => centralService.handleUiInput('browser:clear-cache-reload'))
 
 // Voltar / Avançar
-ipcMain.handle('browser:back', () => {
-  if (browserView?.webContents.canGoBack()) browserView.webContents.goBack()
-})
-ipcMain.handle('browser:forward', () => {
-  if (browserView?.webContents.canGoForward()) browserView.webContents.goForward()
-})
+ipcMain.handle('browser:back', () => centralService.handleUiInput('browser:back'))
+ipcMain.handle('browser:forward', () => centralService.handleUiInput('browser:forward'))
 
 // Executar JavaScript na página (≈ QWebEnginePage::runJavaScript)
-ipcMain.handle('browser:exec-js', async (_, code) => {
-  if (!browserView) return null
-  try {
-    return await browserView.webContents.executeJavaScript(code)
-  } catch (e) {
-    return { error: e.message }
-  }
-})
+ipcMain.handle('browser:exec-js', (_, code) => centralService.handleUiInput('browser:exec-js', code))
 
 // Abrir DevTools do browser embutido
-ipcMain.handle('browser:devtools', () => {
-  browserView?.webContents.openDevTools()
-})
+ipcMain.handle('browser:devtools', () => centralService.handleUiInput('browser:devtools'))
 
 // Redimensiona o BrowserView quando um painel abre/fecha na UI React
-ipcMain.handle('panel:resize', (_, height) => {
-  panelExtraHeight = height || 0
-  resizeBrowserView()
-})
+ipcMain.handle('panel:resize', (_, payload) => centralService.handleUiInput('panel:resize', payload))
 
 // Ler/gravar configurações (≈ QSettings)
-ipcMain.handle('store:get', (_, key, defaultVal) => store.get(key, defaultVal))
-ipcMain.handle('store:set', (_, key, value) => { store.set(key, value) })
-ipcMain.handle('store:getAll', () => store.store)
+ipcMain.handle('store:get', (_, key, defaultVal) => centralService.handleUiInput('store:get', { key, defaultVal }))
+ipcMain.handle('store:set', (_, key, value) => centralService.handleUiInput('store:set', { key, value }))
+ipcMain.handle('store:getAll', () => centralService.handleUiInput('store:getAll'))
 
 // Abrir link externo no navegador padrão
-ipcMain.handle('shell:open', (_, url) => shell.openExternal(url))
+ipcMain.handle('shell:open', (_, url) => centralService.handleUiInput('shell:open', url))
 
 // Informações da aplicação
-ipcMain.handle('app:version', () => app.getVersion())
-ipcMain.handle('app:path', () => app.getAppPath())
+ipcMain.handle('app:version', () => centralService.handleUiInput('app:version'))
+ipcMain.handle('app:path', () => centralService.handleUiInput('app:path'))
 
 // Abrir dialog de arquivo
-ipcMain.handle('dialog:open', async (_, options) => {
-  return dialog.showOpenDialog(mainWindow, options)
-})
+ipcMain.handle('dialog:open', (_, options) => centralService.handleUiInput('dialog:open', options))
+ipcMain.handle('swf:get-state', () => centralService.handleUiInput('swf:get-state'))
+ipcMain.handle('swf:get-logs', (_, type) => centralService.handleUiInput('swf:get-logs', { type }))
+ipcMain.handle('swf:clear-logs', (_, type) => centralService.handleUiInput('swf:clear-logs', { type }))
+ipcMain.handle('swf:get-types', () => centralService.handleUiInput('swf:get-types'))
 
 // ─────────────────────────────────────────────
 // IPC — dados vindos da página Flash (inject.js → inject-preload.js → aqui)
 // Equivalente ao javaScriptAlert handler do Qt PSClient
 // ─────────────────────────────────────────────
 ipcMain.on('page:data', (_, payload) => {
-  const { key, data } = payload || {}
-  if (!key) return
-
-  radar.logEvent(key, data)
-
-  if (key === 'radar21') {
-    const entities = radar.parseRadar(data)
-    notifyRenderer('radar:update', { entities, raw: data })
-  } else {
-    notifyRenderer('game:event', { key, data, ts: Date.now() })
-  }
+  centralService.handlePageData(payload)
 })
 
 ipcMain.handle('page:invoke', async (_, payload) => {
@@ -364,6 +542,11 @@ ipcMain.handle('page:invoke', async (_, payload) => {
 
 ipcMain.handle('radar:state', () => radar.getState())
 ipcMain.handle('radar:clear', () => { radar.clearLog(); return true })
+ipcMain.handle('world:ingest-event', (_, event) => worldNavigator.ingestWorldEvent(event))
+ipcMain.handle('world:get-current-map-id', () => worldNavigator.getCurrentMapId())
+ipcMain.handle('world:get-state', () => worldNavigator.getState())
+ipcMain.handle('world:plan-route', (_, input) => worldNavigator.planRoute(input))
+ipcMain.handle('world:reset', () => { worldNavigator.reset(); return true })
 
 // ─────────────────────────────────────────────
 // IPC — TCP Game Proxy
@@ -372,15 +555,7 @@ ipcMain.handle('proxy:start', (_, opts) => {
   return gameProxy.start({
     ...opts,
     onPacket: (dir, data, entry) => {
-      radar.logEvent('proxy:' + dir, entry.ascii)
-
-      // Notifica o renderer com eventos parseados do protocolo
-      if (entry.parsed && entry.parsed.length > 0) {
-        for (const evt of entry.parsed) {
-          notifyRenderer('radar:update', { proxy: true, dir, event: evt })
-        }
-      }
-      notifyRenderer('game:event', { key: 'proxy:' + dir, data: entry.ascii, len: data.length, ts: Date.now() })
+      centralService.handleProxyPacket(dir, data, entry)
     },
   })
 })
@@ -394,20 +569,211 @@ ipcMain.handle('proxy:mapInfo', () => gameProxy.getMapInfo())
 
 // Executar comando no Flash (moveTo, attackEntity, etc.)
 ipcMain.handle('game:command', async (_, { method, args }) => {
-  if (!browserView) return { error: 'No browser view' }
-  const argsStr = (args || []).map(a => typeof a === 'string' ? `'${a}'` : a).join(',')
-  const code = `document.getElementById('piratesClient').${method}(${argsStr})`
-  try {
-    return await browserView.webContents.executeJavaScript(code)
-  } catch (e) {
-    return { error: e.message }
-  }
+  return executeGameCommand(method, args)
 })
+
+ipcMain.handle('navigation:start', (_, input) => navigationService.start(input))
+ipcMain.handle('navigation:stop', () => navigationService.stop('Stopped by user'))
+ipcMain.handle('navigation:state', () => navigationService.getState())
 
 // ─────────────────────────────────────────────
 // Auto-ataque: players no range, exceto nicks aliados (lista)
 // ─────────────────────────────────────────────
 let autoAttackTimer = null
+
+async function executeGameCommand(method, args) {
+  if (!browserView) return { error: 'No browser view' }
+  if (typeof method !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(method)) {
+    return { error: 'Invalid method name' }
+  }
+
+  const safeArgs = Array.isArray(args) ? args : []
+  const normalizedArgsResult = normalizeBridgeArgs(method, safeArgs)
+  if (normalizedArgsResult.error) {
+    try {
+      browserView.webContents.send('command:overlay-log', {
+        method,
+        args: safeArgs,
+        result: { error: normalizedArgsResult.error },
+        error: true,
+        ts: Date.now(),
+        tsLabel: new Date().toLocaleTimeString(),
+      })
+    } catch (_) {}
+    return { error: normalizedArgsResult.error }
+  }
+
+  const finalArgs = normalizedArgsResult.args
+  console.log('[command]', method, finalArgs)
+
+  if ((method === 'moveTo21' || method === 'moveTo') && finalArgs.length >= 2) {
+    const worldState = worldNavigator.getState()
+    const maxX = Number(worldState?.currentMapMeta?.maxX)
+    const maxY = Number(worldState?.currentMapMeta?.maxY)
+    const targetX = Number(finalArgs[0])
+    const targetY = Number(finalArgs[1])
+
+    if (
+      Number.isFinite(maxX) &&
+      Number.isFinite(maxY) &&
+      Number.isFinite(targetX) &&
+      Number.isFinite(targetY) &&
+      (targetX < 0 || targetX > maxX || targetY < 0 || targetY > maxY)
+    ) {
+      const error = `Target out of bounds for current map: (${targetX}, ${targetY}) not in 0..${maxX}, 0..${maxY}`
+      try {
+        browserView.webContents.send('command:overlay-log', {
+          method,
+          args: finalArgs,
+          result: { error },
+          error: true,
+          ts: Date.now(),
+          tsLabel: new Date().toLocaleTimeString(),
+        })
+      } catch (_) {}
+      return { error, bounds: { maxX, maxY } }
+    }
+  }
+
+  const code =
+    '(function(){' +
+    'var preferredId=window.__launcherFlashObjectId;' +
+    'var el=preferredId?document.getElementById(preferredId):null;' +
+    'if(!el){el=document.getElementById("piratesClient");}' +
+    'if(!el){var ox=document.getElementsByTagName("object");if(ox&&ox.length)el=ox[0];}' +
+    'if(!el){var ex=document.getElementsByTagName("embed");if(ex&&ex.length)el=ex[0];}' +
+    'if(!el)return {error:"flash object not found", preferredId: preferredId || null};' +
+    'var method=' + JSON.stringify(method) + ';' +
+    'if(typeof el[method]!=="function")return {error:"Method not available: "+method, objectId: el.id || null, objectTag: el.tagName || null};' +
+    'var result=el[method].apply(el,' + JSON.stringify(finalArgs) + ');' +
+    'return {ok:true,result:result,objectId:el.id || null,objectTag:el.tagName || null};' +
+    '})()'
+  try {
+    const result = await browserView.webContents.executeJavaScript(code)
+    try {
+      browserView.webContents.send('command:overlay-log', {
+        method,
+        args: finalArgs,
+        result,
+        ts: Date.now(),
+        tsLabel: new Date().toLocaleTimeString(),
+      })
+    } catch (_) {}
+    return result
+  } catch (e) {
+    try {
+      browserView.webContents.send('command:overlay-log', {
+        method,
+        args: finalArgs,
+        result: { error: e.message },
+        error: true,
+        ts: Date.now(),
+        tsLabel: new Date().toLocaleTimeString(),
+      })
+    } catch (_) {}
+    return { error: e.message }
+  }
+}
+
+function normalizeBridgeArgs(method, args) {
+  if (method !== 'moveTo21' && method !== 'moveTo') {
+    return { args }
+  }
+
+  const normalized = normalizeMoveArgs(args)
+  if (!normalized) {
+    return {
+      error: 'moveTo21 requires world coordinates as two numbers. Supported formats: 1112,1812 | [1112,1812] | {x:1112,y:1812}',
+    }
+  }
+
+  const [x, y] = normalized
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+    return {
+      error: 'moveTo21 parsed args are invalid. typeof x/y must be number and finite',
+    }
+  }
+
+  return { args: [x, y] }
+}
+
+function normalizeMoveArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) return null
+
+  if (args.length === 1) {
+    const first = args[0]
+
+    if (Array.isArray(first) && first.length >= 2) {
+      const x = parseNumericArg(first[0])
+      const y = parseNumericArg(first[1])
+      return x == null || y == null ? null : [x, y]
+    }
+
+    if (first && typeof first === 'object') {
+      const x = parseNumericArg(first.x)
+      const y = parseNumericArg(first.y)
+      return x == null || y == null ? null : [x, y]
+    }
+
+    if (typeof first === 'string') {
+      const trimmed = first.trim()
+
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsedArray = JSON.parse(trimmed)
+          if (Array.isArray(parsedArray) && parsedArray.length >= 2) {
+            const x = parseNumericArg(parsedArray[0])
+            const y = parseNumericArg(parsedArray[1])
+            return x == null || y == null ? null : [x, y]
+          }
+        } catch (_) {}
+      }
+
+      if (trimmed.startsWith('{')) {
+        try {
+          const normalizedObjectText = trimmed.replace(/([,{]\s*)([A-Za-z_$][A-Za-z0-9_$]*)(\s*:)/g, '$1"$2"$3')
+          const parsedObject = JSON.parse(normalizedObjectText)
+          const x = parseNumericArg(parsedObject && parsedObject.x)
+          const y = parseNumericArg(parsedObject && parsedObject.y)
+          return x == null || y == null ? null : [x, y]
+        } catch (_) {}
+      }
+
+      const compact = trimmed.startsWith('(') && trimmed.endsWith(')')
+        ? trimmed.slice(1, -1)
+        : trimmed
+      const parts = compact.split(',').map((part) => part.trim()).filter(Boolean)
+      if (parts.length >= 2) {
+        const x = parseNumericArg(parts[0])
+        const y = parseNumericArg(parts[1])
+        return x == null || y == null ? null : [x, y]
+      }
+    }
+  }
+
+  if (args.length >= 2) {
+    const x = parseNumericArg(args[0])
+    const y = parseNumericArg(args[1])
+    return x == null || y == null ? null : [x, y]
+  }
+
+  return null
+}
+
+function parseNumericArg(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+
+  return null
+}
 
 function parseAllyNickSet(str) {
   const set = new Set()
@@ -480,14 +846,16 @@ async function runAutoAttackTick() {
   const code =
     '(function(){' +
     'var idNum=' + idNum + ';' +
-    'var el=document.getElementById("piratesClient");' +
+    'var preferredId=window.__launcherFlashObjectId;' +
+    'var el=preferredId?document.getElementById(preferredId):null;' +
+    'if(!el){el=document.getElementById("piratesClient");}' +
     'if(!el){var ox=document.getElementsByTagName("object");if(ox&&ox.length)el=ox[0];}' +
     'if(!el){var ex=document.getElementsByTagName("embed");if(ex&&ex.length)el=ex[0];}' +
     'if(!el)return {err:"no_el"};' +
     'var out=[];' +
     'function T(nm,a){try{var r=el[nm].apply(el,a);out.push(nm+":"+String(r));return true;}catch(e){out.push(nm+":EX:"+e.message);return false;}}' +
-    'if(typeof el.attackEntity211==="function"){T("attackEntity211",[idNum]);T("attackEntity211",["0x"+idNum.toString(16)]);T("attackEntity211",[String(idNum)]);}' +
     'if(typeof el.attackEntity21==="function"){T("attackEntity21",[idNum]);}' +
+    'if(typeof el.attackEntity211==="function"){T("attackEntity211",[idNum]);T("attackEntity211",["0x"+idNum.toString(16)]);T("attackEntity211",[String(idNum)]);}' +
     'if(typeof el.attack211==="function"){T("attack211",[idNum]);}' +
     'if(typeof el.attackEntity==="function"){T("attackEntity",[idNum]);}' +
     'return {ok:true,out:out};' +
@@ -590,6 +958,7 @@ ipcMain.handle('hotkeys:reload', () => {
 })
 
 app.whenReady().then(() => {
+  seedSessionCacheFromRepo()
   createWindow()
   if (!isDev) setupUpdater()
 })

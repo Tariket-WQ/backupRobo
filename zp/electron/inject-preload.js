@@ -17,6 +17,8 @@ window.__launcher = {
   },
 }
 
+window.__launcherFlashObjectId = null
+
 // ── Override de alert() — roda ANTES de qualquer script da página ────────
 ;(function () {
   var _origAlert = window.alert
@@ -89,6 +91,12 @@ window.__launcher = {
     if (typeof window.flashembed === 'function') {
       var origFlashembed = window.flashembed
       window.flashembed = function (container, config, flashvars) {
+        if (config && config.id) {
+          window.__launcherFlashObjectId = String(config.id)
+        } else if (typeof container === 'string' && container) {
+          window.__launcherFlashObjectId = container
+        }
+
         if (flashvars && flashvars.host && flashvars.port) {
           window.__gameHost = flashvars.host
           window.__gamePort = flashvars.port
@@ -122,7 +130,13 @@ window.__launcher = {
 
     // Monitora o objeto Flash para ExternalInterface methods
     function monitorFlashObject() {
-      var flashEl = document.getElementById('piratesClient')
+      var flashEl = null
+      if (window.__launcherFlashObjectId) {
+        flashEl = document.getElementById(window.__launcherFlashObjectId)
+      }
+      if (!flashEl) {
+        flashEl = document.getElementById('piratesClient')
+      }
       if (!flashEl) return
 
       var checkCount = 0
@@ -133,8 +147,12 @@ window.__launcher = {
           var knownMethods = [
             'OnHover21', 'OnClick21', 'onClickEvent', 'OnFocus', 'OnBlur',
             'OnMiniMap', 'OnUserSettings', 'OnLogout', 'onSoundEffect',
-            'moveTo21', 'attackEntity211', 'activateItem', 'repair21',
-            'respawn', 'enterBMap', 'exitBMap', 'usePotion', 'collectLoot',
+            'moveTo21', 'attackEntity21', 'activateOrder', 'readyArena',
+            'readyBattlefield', 'getBids', 'keepBids', 'spamBid',
+            'requestAuctionInfoList', 'enterBMap', 'confirmEnterBMap', 'leaveBMap',
+            'acceptInvitationGroup', 'acceptArenaInvitation',
+            'activateItem', 'repair21', 'respawn', 'usePotion', 'collectLoot',
+            'attackEntity211', 'exitBMap',
             'showRadar', 'enableRadar', 'enableAlerts', 'enableClient',
             'setClientMode', 'initClient', 'startSending', 'enableBridge',
             'PercentLoaded', 'TotalFrames', 'Play', 'StopPlay', 'IsPlaying',
@@ -184,10 +202,15 @@ window.__launcher = {
   try {
     var miniRadar = require('./mini-radar')
     miniRadar.init()
-    console.log('[launcher] mini-radar overlay initialized')
   } catch (e) {
     console.log('[launcher] mini-radar failed:', e.message)
   }
 
-  console.log('[launcher] inject-preload.js loaded (contextIsolation=false)')
+  try {
+    var navigationOverlay = require('./game-navigation-overlay')
+    navigationOverlay.init()
+  } catch (e) {
+    console.log('[launcher] navigation overlay failed:', e.message)
+  }
+
 })()

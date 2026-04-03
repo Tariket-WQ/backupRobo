@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('launcher', {
 
   /** Recarrega a página */
   reload: () => ipcRenderer.invoke('browser:reload'),
+  clearCacheAndReload: () => ipcRenderer.invoke('browser:clear-cache-reload'),
 
   /** Volta uma página no histórico */
   back: () => ipcRenderer.invoke('browser:back'),
@@ -69,8 +70,8 @@ contextBridge.exposeInMainWorld('launcher', {
   /** Reaplica hotkeys globais a partir do store (após salvar em Configurações) */
   reloadHotkeys: () => ipcRenderer.invoke('hotkeys:reload'),
 
-  /** Notifica o main process para redimensionar o BrowserView quando painel abre/fecha */
-  panelResize: (height) => ipcRenderer.invoke('panel:resize', height),
+  /** Notifica o main process para redimensionar o BrowserView quando o layout muda */
+  panelResize: (payload) => ipcRenderer.invoke('panel:resize', payload),
 
   // ── Radar / Game ──────────────────────────────────────────────────────────
 
@@ -92,6 +93,18 @@ contextBridge.exposeInMainWorld('launcher', {
   proxyPlayerPos: () => ipcRenderer.invoke('proxy:playerPos'),
   proxyCombat: () => ipcRenderer.invoke('proxy:combat'),
   proxyMapInfo: () => ipcRenderer.invoke('proxy:mapInfo'),
+  worldIngestEvent: (event) => ipcRenderer.invoke('world:ingest-event', event),
+  worldGetCurrentMapId: () => ipcRenderer.invoke('world:get-current-map-id'),
+  worldGetState: () => ipcRenderer.invoke('world:get-state'),
+  worldPlanRoute: (input) => ipcRenderer.invoke('world:plan-route', input),
+  worldReset: () => ipcRenderer.invoke('world:reset'),
+  navigationStart: (input) => ipcRenderer.invoke('navigation:start', input),
+  navigationStop: () => ipcRenderer.invoke('navigation:stop'),
+  navigationState: () => ipcRenderer.invoke('navigation:state'),
+  swfGetState: () => ipcRenderer.invoke('swf:get-state'),
+  swfGetLogs: (type) => ipcRenderer.invoke('swf:get-logs', type),
+  swfClearLogs: (type) => ipcRenderer.invoke('swf:clear-logs', type),
+  swfGetTypes: () => ipcRenderer.invoke('swf:get-types'),
 
   /** Auto-ataque PvP (main: entidades + Flash attackEntity211) */
   autoAttackGet: () => ipcRenderer.invoke('autoAttack:get'),
@@ -115,6 +128,8 @@ contextBridge.exposeInMainWorld('launcher', {
       'interceptor:request',
       'radar:update',
       'game:event',
+      'navigation:state',
+      'swf:event',
     ]
     if (!allowedChannels.includes(channel)) return () => {}
 

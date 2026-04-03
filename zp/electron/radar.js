@@ -1,11 +1,5 @@
 /**
- * radar.js — Parser de dados do radar do jogo
- *
- * O Flash envia dados via alert("radar21=...") que são interceptados
- * pelo inject.js e chegam aqui via IPC page:data.
- *
- * O formato radar21 usa ";" para separar entidades e "," para campos.
- * A estrutura exata é descoberta em runtime e logada para análise.
+ * radar.js - Parser de datos del radar del juego.
  */
 
 let lastEntities = []
@@ -15,27 +9,39 @@ const MAX_LOG = 200
 
 function parseRadar(raw) {
   lastRaw = raw
-  if (!raw || typeof raw !== 'string') return []
+  if (!raw) return []
 
-  const entities = []
-  const parts = raw.split(';').filter(Boolean)
+  const snapshotEntities = parseEntitySnapshot(raw)
+  lastEntities = snapshotEntities || []
+  return lastEntities
+}
 
-  for (const part of parts) {
-    const fields = part.split(',')
-    if (fields.length < 3) continue
+function parseEntitySnapshot(raw) {
+  let payload = raw
 
-    entities.push({
-      raw: part,
-      fields,
-      id: fields[0] || null,
-      x: parseFloat(fields[1]) || 0,
-      y: parseFloat(fields[2]) || 0,
-      extra: fields.slice(3),
-    })
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    const jsonStart = trimmed.indexOf('{')
+    if (jsonStart < 0) return null
+
+    try {
+      payload = JSON.parse(trimmed.slice(jsonStart))
+    } catch (_) {
+      return null
+    }
   }
 
-  lastEntities = entities
-  return entities
+  if (!payload || payload.type !== 'entity_snapshot' || !Array.isArray(payload.entities)) {
+    return null
+  }
+
+  return payload.entities.map((entity) => ({
+    raw: entity,
+    id: entity.objectId != null ? String(entity.objectId) : '',
+    objectId: entity.objectId ?? null,
+    name: entity.displayName || '',
+    displayName: entity.displayName || '',
+  }))
 }
 
 function logEvent(key, data) {

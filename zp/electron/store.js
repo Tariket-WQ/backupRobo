@@ -44,6 +44,8 @@ const store = new Store({
         userAgent:     { type: 'string', default: 'BigpointClient/0.1.3-1' },
         injectEnabled: { type: 'boolean', default: true },
         interceptEnabled: { type: 'boolean', default: true },
+        replaceMainSwf: { type: 'boolean', default: true },
+        mainSwfPath:   { type: 'string', default: 'swf/main.swf' },
         theme:         { type: 'string', default: 'dark' },
       },
       default: {},
