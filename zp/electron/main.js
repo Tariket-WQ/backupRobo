@@ -34,9 +34,17 @@ const hotkeys    = require('./hotkeys')
 const radar      = require('./radar')
 const gameProxy  = require('./game-proxy')
 const worldNavigator = require('./world-navigator')
+const {
+  chooseCombatTarget,
+  isPveFarmTarget,
+  isPveHostileTarget,
+  isPvpHostileTarget,
+  normalizeMonsterTypeIds,
+} = require('./combat-utils')
 const createCentralService = require('./central-service')
 const createSwfEventService = require('./swf-event-service')
 const createNavigationService = require('./navigation-service')
+const createInvasionService = require('./invasion-service')
 
 // URL do jogo — igual ao PSClient original
 const TARGET_URL = 'https://www.piratestorm.com'
@@ -56,10 +64,15 @@ const flashPath = isDev
 app.commandLine.appendSwitch('ppapi-flash-path', flashPath)
 app.commandLine.appendSwitch('ppapi-flash-version', '50.0.20.300')
 app.commandLine.appendSwitch('disable-features', 'FlashDeprecationWarning')
+const invasionService = createInvasionService({
+  executeGameCommand: executeGameCommand,
+  notifyRenderer,
+})
 app.commandLine.appendSwitch('allow-outdated-plugins')
 const swfEventService = createSwfEventService({
   radar,
   worldNavigator,
+  invasionService,
   notifyRenderer,
   sendOverlayLog: (payload) => {
     if (!browserView) return
@@ -90,6 +103,7 @@ const centralService = createCentralService({
   shell,
   dialog,
   swfEventService,
+  invasionService,
 })
 
 let mainWindow  = null   // janela principal
@@ -526,6 +540,8 @@ ipcMain.handle('swf:get-state', () => centralService.handleUiInput('swf:get-stat
 ipcMain.handle('swf:get-logs', (_, type) => centralService.handleUiInput('swf:get-logs', { type }))
 ipcMain.handle('swf:clear-logs', (_, type) => centralService.handleUiInput('swf:clear-logs', { type }))
 ipcMain.handle('swf:get-types', () => centralService.handleUiInput('swf:get-types'))
+ipcMain.handle('invasions:get-state', () => centralService.handleUiInput('invasions:get-state'))
+ipcMain.handle('invasions:refresh', () => centralService.handleUiInput('invasions:refresh'))
 
 // ─────────────────────────────────────────────
 // IPC — dados vindos da página Flash (inject.js → inject-preload.js → aqui)
@@ -580,6 +596,12 @@ ipcMain.handle('navigation:state', () => navigationService.getState())
 // Auto-ataque: players no range, exceto nicks aliados (lista)
 // ─────────────────────────────────────────────
 let autoAttackTimer = null
+const combatState = {
+  mode: 'off',
+  currentTargetId: null,
+  lastAttackAt: 0,
+  lastDecision: null,
+}
 
 async function executeGameCommand(method, args) {
   if (!browserView) return { error: 'No browser view' }
@@ -775,95 +797,268 @@ function parseNumericArg(value) {
   return null
 }
 
-function parseAllyNickSet(str) {
-  const set = new Set()
-  if (!str) return set
-  String(str).split(/[\n,;]+/).forEach((line) => {
-    const t = line.trim().toLowerCase()
-    if (t) set.add(t)
-  })
-  return set
+function resolveCombatMode(cfg) {
+  if (!cfg || cfg.enabled === false) return 'off'
+
+  const mode = typeof cfg.mode === 'string' ? cfg.mode : ''
+  if (mode === 'full_pve' || mode === 'hostile_pvp' || mode === 'pve_hostile_pvp' || mode === 'pve_all_pvp' || mode === 'off') {
+    return mode
+  }
+
+  return cfg.enabled ? 'hostile_pvp' : 'off'
 }
 
-function isAllyDisplayName(displayName, allySet) {
-  if (allySet.size === 0) return false
-  const raw = (displayName || '').trim().toLowerCase()
-  if (!raw) return false
-  if (allySet.has(raw)) return true
-  const tokens = raw.replace(/\[[^\]]*\]/g, ' ').split(/\s+/).filter(Boolean)
-  for (const t of tokens) {
-    if (allySet.has(t)) return true
+function normalizeAutoAttackConfig(cfg) {
+  const next = cfg && typeof cfg === 'object' ? { ...cfg } : {}
+  const rawMonsterTypeIds = Array.isArray(next.monsterTypeIds) ? next.monsterTypeIds : []
+  const normalizedMonsterTypeIds = rawMonsterTypeIds
+    .map((value) => Number(value))
+    .filter((value) => Number.isInteger(value))
+
+  // Compatibilidad con el valor legado que introdujimos por error.
+  if (normalizedMonsterTypeIds.length === 1 && normalizedMonsterTypeIds[0] === 2) {
+    next.monsterTypeIds = []
+  } else {
+    next.monsterTypeIds = normalizedMonsterTypeIds
+  }
+
+  return next
+}
+
+function getCombatRuntimeState() {
+  return {
+    mode: combatState.mode,
+    currentTargetId: combatState.currentTargetId,
+    lastAttackAt: combatState.lastAttackAt,
+    lastDecision: combatState.lastDecision ? { ...combatState.lastDecision } : null,
+  }
+}
+
+function buildCombatSelectionLog(mode, entity, reason) {
+  return {
+    mode,
+    chosenTargetId: entity?.objectId ?? null,
+    reason,
+    relationState: entity?.relationState ?? null,
+    isHuman: entity?.isHuman === true,
+    typeId: entity?.typeId ?? null,
+    currentHealth: entity?.currentHealth ?? null,
+    maxHealth: entity?.maxHealth ?? null,
+  }
+}
+
+function buildCombatStatusLog(mode, reason, extra) {
+  return {
+    mode,
+    chosenTargetId: null,
+    reason,
+    relationState: null,
+    isHuman: null,
+    typeId: null,
+    currentHealth: null,
+    maxHealth: null,
+    ...(extra && typeof extra === 'object' ? extra : {}),
+  }
+}
+
+function emitMainDebugLog(prefix, payload) {
+  const text = prefix + ' ' + JSON.stringify(payload)
+  console.log(text)
+  notifyRenderer('browser:console', {
+    level: 1,
+    message: text,
+  })
+}
+
+function setCombatLastDecision(nextDecision, options) {
+  const nextText = nextDecision ? JSON.stringify(nextDecision) : ''
+  const previousText = combatState.lastDecision ? JSON.stringify(combatState.lastDecision) : ''
+  combatState.lastDecision = nextDecision ? { ...nextDecision } : null
+
+  if (options?.log !== false && nextText && nextText !== previousText) {
+    emitMainDebugLog('[combat]', nextDecision)
+  }
+}
+
+function getEntitySnapshotState() {
+  return worldNavigator.getState()
+}
+
+function getCombatPlayerPosition(worldState) {
+  if (worldState?.playerPosition && Number.isFinite(Number(worldState.playerPosition.x)) && Number.isFinite(Number(worldState.playerPosition.y))) {
+    return worldState.playerPosition
+  }
+
+  const proxyPos = gameProxy.getPlayerPos()
+  if (proxyPos && Number.isFinite(Number(proxyPos.x)) && Number.isFinite(Number(proxyPos.y)) && !(Number(proxyPos.x) === 0 && Number(proxyPos.y) === 0)) {
+    return proxyPos
+  }
+
+  return null
+}
+
+function findEntityById(entities, objectId) {
+  const parsedId = Number(objectId)
+  if (!Number.isInteger(parsedId)) return null
+  return entities.find((entity) => Number(entity?.objectId) === parsedId) || null
+}
+
+function doesEntityMatchCombatMode(entity, mode, cfg) {
+  if (mode === 'full_pve') {
+    return isPveFarmTarget(entity, { monsterTypeIds: cfg?.monsterTypeIds })
+  }
+  if (mode === 'hostile_pvp') {
+    return isPvpHostileTarget(entity)
+  }
+  if (mode === 'pve_hostile_pvp') {
+    return isPvpHostileTarget(entity) || isPveFarmTarget(entity, { monsterTypeIds: cfg?.monsterTypeIds })
+  }
+  if (mode === 'pve_all_pvp') {
+    return (
+      (entity?.isHuman === true && Number(entity?.currentHealth) > 0 && (Number(entity?.relationState) === 1 || Number(entity?.relationState) === 2)) ||
+      isPveFarmTarget(entity, { monsterTypeIds: cfg?.monsterTypeIds })
+    )
   }
   return false
 }
 
+async function queryCurrentTargetId() {
+  const result = await executeGameCommand('getCurrentTarget21', [])
+  if (result?.error) return null
+
+  const rawValue = result && typeof result === 'object' && 'result' in result
+    ? result.result
+    : result
+  const parsed = Number(rawValue)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+async function stopCurrentAttack(reason) {
+  if (combatState.currentTargetId == null) {
+    if (reason === 'combat_mode_off') {
+      setCombatLastDecision(null, { log: false })
+    }
+    return
+  }
+
+  const previousTargetId = combatState.currentTargetId
+  combatState.currentTargetId = null
+  setCombatLastDecision({
+    mode: combatState.mode,
+    chosenTargetId: null,
+    reason: reason || 'stop_attack',
+    relationState: null,
+    isHuman: null,
+    typeId: null,
+    currentHealth: null,
+    maxHealth: null,
+  })
+
+  emitMainDebugLog('[combat]', {
+    mode: combatState.mode,
+    chosenTargetId: null,
+    previousTargetId,
+    reason: reason || 'stop_attack',
+  })
+
+  await executeGameCommand('stopAttack21', [])
+}
+
 async function runAutoAttackTick() {
-  const cfg = store.get('autoAttack', {})
-  if (!cfg.enabled || !browserView) return
+  const cfg = normalizeAutoAttackConfig(store.get('autoAttack', {}))
+  const mode = resolveCombatMode(cfg)
+  combatState.mode = mode
+
+  if (mode === 'off' || !browserView) {
+    if (combatState.currentTargetId != null) {
+      await stopCurrentAttack('combat_mode_off')
+    }
+    return
+  }
+
   try {
     if (browserView.webContents.isDestroyed()) return
   } catch (_) {
     return
   }
 
-  const myId = gameProxy.getPlayerEntityId()
-  if (myId == null || myId === 0) return
-
-  const pos = gameProxy.getPlayerPos()
-  if (!pos || (pos.x === 0 && pos.y === 0)) return
-
-  const { active } = gameProxy.getEntities() || { active: [] }
+  const worldState = getEntitySnapshotState()
+  const entities = Array.isArray(worldState?.entities) ? worldState.entities : []
+  const pos = getCombatPlayerPosition(worldState)
   const rangePx = typeof cfg.rangePx === 'number' && cfg.rangePx > 0 ? cfg.rangePx : 1600
-  const allySet = parseAllyNickSet(cfg.allyNicks)
-  const useTcp = cfg.useTcpAttack !== false
+  const monsterTypeIds = normalizeMonsterTypeIds(cfg.monsterTypeIds)
+  const currentTargetEntity = findEntityById(entities, combatState.currentTargetId)
 
-  let best = null
-  let bestD = Infinity
-  for (const ent of active) {
-    if (!ent || ent.entityType !== 'player') continue
-    if (ent.idNum === myId) continue
-    if (ent.x === 0 && ent.y === 0) continue
-    if (isAllyDisplayName(ent.name, allySet)) continue
-    const d = Math.hypot(ent.x - pos.x, ent.y - pos.y)
-    if (d > rangePx) continue
-    if (d < bestD) {
-      bestD = d
-      best = ent
-    }
-  }
-  if (!best) return
-
-  const idNum = best.idNum >>> 0
-
-  if (useTcp && gameProxy.protocol.hasAttackTemplate()) {
-    const frame = gameProxy.protocol.buildAttackFrame(idNum)
-    if (frame && gameProxy.injectToServer(frame)) {
-      gameProxy.protocol.commitInjectedSeq()
-      return
-    }
+  if (combatState.currentTargetId != null && !doesEntityMatchCombatMode(currentTargetEntity, mode, { monsterTypeIds })) {
+    await stopCurrentAttack('current_target_no_longer_valid')
   }
 
-  const code =
-    '(function(){' +
-    'var idNum=' + idNum + ';' +
-    'var preferredId=window.__launcherFlashObjectId;' +
-    'var el=preferredId?document.getElementById(preferredId):null;' +
-    'if(!el){el=document.getElementById("piratesClient");}' +
-    'if(!el){var ox=document.getElementsByTagName("object");if(ox&&ox.length)el=ox[0];}' +
-    'if(!el){var ex=document.getElementsByTagName("embed");if(ex&&ex.length)el=ex[0];}' +
-    'if(!el)return {err:"no_el"};' +
-    'var out=[];' +
-    'function T(nm,a){try{var r=el[nm].apply(el,a);out.push(nm+":"+String(r));return true;}catch(e){out.push(nm+":EX:"+e.message);return false;}}' +
-    'if(typeof el.attackEntity21==="function"){T("attackEntity21",[idNum]);}' +
-    'if(typeof el.attackEntity211==="function"){T("attackEntity211",[idNum]);T("attackEntity211",["0x"+idNum.toString(16)]);T("attackEntity211",[String(idNum)]);}' +
-    'if(typeof el.attack211==="function"){T("attack211",[idNum]);}' +
-    'if(typeof el.attackEntity==="function"){T("attackEntity",[idNum]);}' +
-    'return {ok:true,out:out};' +
-    '})()'
+  if (entities.length === 0) {
+    setCombatLastDecision(buildCombatStatusLog(mode, 'no_entities_visible'))
+    return
+  }
+
+  const selection = chooseCombatTarget({
+    mode,
+    entities,
+    playerPosition: pos,
+    currentTargetId: combatState.currentTargetId,
+    rangePx,
+    monsterTypeIds,
+  })
+
+  if (!selection || !selection.entity) {
+    if (combatState.currentTargetId != null) {
+      await stopCurrentAttack('no_valid_targets')
+    } else {
+      setCombatLastDecision(buildCombatStatusLog(mode, 'no_valid_targets_for_mode', {
+        entityCount: entities.length,
+        hasPlayerPosition: !!pos,
+        sampleEntities: entities.slice(0, 5).map((entity) => ({
+          objectId: entity?.objectId ?? null,
+          displayName: entity?.displayName ?? null,
+          isHuman: entity?.isHuman === true,
+          relationState: entity?.relationState ?? null,
+          typeId: entity?.typeId ?? null,
+          currentHealth: entity?.currentHealth ?? null,
+          maxHealth: entity?.maxHealth ?? null,
+          isAlive: entity?.isAlive === true,
+        })),
+      }))
+    }
+    return
+  }
+
+  const chosen = selection.entity
+  const chosenTargetId = Number(chosen.objectId)
+  if (!Number.isInteger(chosenTargetId) || chosenTargetId <= 0) return
+
+  if (combatState.currentTargetId === chosenTargetId) {
+    return
+  }
 
   try {
-    await browserView.webContents.executeJavaScript(code)
+    const flashCurrentTargetId = await queryCurrentTargetId()
+    if (flashCurrentTargetId === chosenTargetId) {
+      combatState.currentTargetId = chosenTargetId
+      setCombatLastDecision(buildCombatSelectionLog(mode, chosen, selection.reason))
+      return
+    }
   } catch (_) {}
+
+  const attackResult = await executeGameCommand('attackEntity21', [chosenTargetId])
+  if (attackResult && !attackResult.error) {
+    combatState.currentTargetId = chosenTargetId
+    combatState.lastAttackAt = Date.now()
+    setCombatLastDecision(buildCombatSelectionLog(mode, chosen, selection.reason))
+    return
+  }
+
+  combatState.currentTargetId = null
+  setCombatLastDecision(buildCombatStatusLog(mode, 'attack_command_failed', {
+    attemptedTargetId: chosenTargetId,
+    error: attackResult?.error || null,
+  }))
 }
 
 function syncAutoAttackTimer() {
@@ -871,28 +1066,46 @@ function syncAutoAttackTimer() {
     clearInterval(autoAttackTimer)
     autoAttackTimer = null
   }
-  const cfg = store.get('autoAttack', {})
-  if (cfg.enabled) {
+  const cfg = normalizeAutoAttackConfig(store.get('autoAttack', {}))
+  if (resolveCombatMode(cfg) !== 'off') {
     autoAttackTimer = setInterval(runAutoAttackTick, 550)
   }
 }
 
 ipcMain.handle('autoAttack:get', () =>
-  store.get('autoAttack', {
-    enabled: false, allyNicks: '', rangePx: 1600, useTcpAttack: true,
-    attackTemplateHex: '', attackTargetOffset: -1,
+  ({
+    ...normalizeAutoAttackConfig(store.get('autoAttack', {
+      enabled: false,
+      mode: 'full_pve',
+      allyNicks: '',
+      rangePx: 1600,
+      useTcpAttack: true,
+      monsterTypeIds: [],
+      attackTemplateHex: '',
+      attackTargetOffset: -1,
+    })),
+    combat: getCombatRuntimeState(),
   })
 )
 
 ipcMain.handle('autoAttack:set', (_, partial) => {
-  const cur = store.get('autoAttack', {})
-  const next = { ...cur, ...partial }
+  const cur = normalizeAutoAttackConfig(store.get('autoAttack', {}))
+  const next = normalizeAutoAttackConfig({ ...cur, ...partial })
   store.set('autoAttack', next)
+  combatState.mode = resolveCombatMode(next)
   if (next.attackTemplateHex && typeof next.attackTargetOffset === 'number' && next.attackTargetOffset >= 0) {
     gameProxy.protocol.loadAttackTemplate(next.attackTemplateHex, next.attackTargetOffset)
   }
   syncAutoAttackTimer()
-  return next
+  if (combatState.mode === 'off') {
+    stopCurrentAttack('combat_mode_off').catch(() => {})
+  } else if (partial && Object.prototype.hasOwnProperty.call(partial, 'enabled') && partial.enabled === true) {
+    setCombatLastDecision(buildCombatStatusLog(combatState.mode, 'bot_started'), { log: false })
+  }
+  return {
+    ...next,
+    combat: getCombatRuntimeState(),
+  }
 })
 
 ipcMain.handle('autoAttack:armLearn', (_, { targetId }) => {

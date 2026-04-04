@@ -18,6 +18,57 @@ const state = {
 
 let latestObservedMapId = null
 
+function toRelationState(value) {
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null
+}
+
+function relationStateToLabel(relationState) {
+  switch (relationState) {
+    case 0:
+      return 'friendly'
+    case 1:
+      return 'neutral'
+    case 2:
+      return 'hostile'
+    default:
+      return 'unknown'
+  }
+}
+
+function normalizeSnapshotEntity(entity) {
+  if (!entity || typeof entity !== 'object') return {}
+
+  const relationState = toRelationState(entity.relationState)
+  const x = Number(entity.x)
+  const y = Number(entity.y)
+  const nextX = Number(entity.nextX)
+  const nextY = Number(entity.nextY)
+  const typeId = Number(entity.typeId)
+  const currentHealth = Number(entity.currentHealth)
+  const maxHealth = Number(entity.maxHealth)
+
+  return {
+    ...entity,
+    objectId: toPositiveInt(entity.objectId),
+    displayName: typeof entity.displayName === 'string' ? entity.displayName : '',
+    x: Number.isFinite(x) ? x : null,
+    y: Number.isFinite(y) ? y : null,
+    nextX: Number.isFinite(nextX) ? nextX : null,
+    nextY: Number.isFinite(nextY) ? nextY : null,
+    relationState,
+    isHuman: entity.isHuman === true,
+    typeId: Number.isFinite(typeId) ? Math.trunc(typeId) : null,
+    currentHealth: Number.isFinite(currentHealth) ? currentHealth : null,
+    maxHealth: Number.isFinite(maxHealth) ? maxHealth : null,
+    relationStateLabel: relationStateToLabel(relationState),
+    isHostile: relationState === 2,
+    isNeutral: relationState === 1,
+    isFriendly: relationState === 0,
+    isAlive: Number.isFinite(currentHealth) ? currentHealth > 0 : false,
+  }
+}
+
 function normalizeWorldEvent(rawEvent) {
   if (!rawEvent) return null
 
@@ -137,7 +188,9 @@ function ingestWorldEvent(rawEvent) {
   }
 
   if (event.type === 'entity_snapshot') {
-    state.entities = Array.isArray(event.entities) ? event.entities.map((entity) => ({ ...entity })) : []
+    state.entities = Array.isArray(event.entities)
+      ? event.entities.map((entity) => normalizeSnapshotEntity(entity))
+      : []
     if (!state.playerPosition || state.playerPosition.source !== 'player_position') {
       updatePlayerPositionFromEntities()
     }

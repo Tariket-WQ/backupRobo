@@ -213,4 +213,11 @@ window.__launcherFlashObjectId = null
     console.log('[launcher] navigation overlay failed:', e.message)
   }
 
+  try {
+    var invasionsOverlay = require('./game-invasions-overlay')
+    invasionsOverlay.init()
+  } catch (e) {
+    console.log('[launcher] invasions overlay failed:', e.message)
+  }
+
 })()

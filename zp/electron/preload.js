@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('launcher', {
   swfGetLogs: (type) => ipcRenderer.invoke('swf:get-logs', type),
   swfClearLogs: (type) => ipcRenderer.invoke('swf:clear-logs', type),
   swfGetTypes: () => ipcRenderer.invoke('swf:get-types'),
+  invasionsGetState: () => ipcRenderer.invoke('invasions:get-state'),
+  invasionsRefresh: () => ipcRenderer.invoke('invasions:refresh'),
 
   /** Auto-ataque PvP (main: entidades + Flash attackEntity211) */
   autoAttackGet: () => ipcRenderer.invoke('autoAttack:get'),
@@ -130,6 +132,7 @@ contextBridge.exposeInMainWorld('launcher', {
       'game:event',
       'navigation:state',
       'swf:event',
+      'invasions:state',
     ]
     if (!allowedChannels.includes(channel)) return () => {}
 

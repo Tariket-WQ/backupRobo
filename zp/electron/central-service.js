@@ -19,6 +19,7 @@ function createCentralService(deps) {
     shell,
     dialog,
     swfEventService,
+    invasionService,
   } = deps
 
   function appendHcsLog(message) {
@@ -178,6 +179,12 @@ function createCentralService(deps) {
 
       case 'swf:get-types':
         return SWF_EVENT_TYPE_LIST
+
+      case 'invasions:get-state':
+        return invasionService.getState()
+
+      case 'invasions:refresh':
+        return invasionService.refresh()
 
       default:
         return undefined

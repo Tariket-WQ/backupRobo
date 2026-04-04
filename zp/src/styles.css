@@ -26,6 +26,10 @@ input {
   font: inherit;
 }
 
+input[type="radio"] {
+  accent-color: #8fcf97;
+}
+
 .launcher-shell {
   min-height: 100vh;
   display: grid;
@@ -282,6 +286,45 @@ h2 {
   border: 1px solid #314756;
   background: #1f2d38;
   padding: 10px;
+}
+
+.mode-card {
+  padding: 0;
+}
+
+.mode-card-active {
+  border-color: #5f8f72;
+  box-shadow: inset 0 0 0 1px rgba(143, 207, 151, 0.25);
+}
+
+.mode-option {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 12px;
+  cursor: pointer;
+}
+
+.mode-copy {
+  margin: 0;
+  color: #a7bccb;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.bot-actions-bar {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px 0;
+}
+
+.bot-actions-bar .action-button {
+  flex: 1;
+}
+
+.bot-actions-bar .clear-button {
+  min-width: 120px;
 }
 
 .group-row {
@@ -587,6 +630,14 @@ h2 {
 
   .custom-form {
     grid-template-columns: 1fr;
+  }
+
+  .mode-option {
+    grid-template-columns: 18px 1fr;
+  }
+
+  .bot-actions-bar {
+    flex-direction: column;
   }
 
   .radar-row,

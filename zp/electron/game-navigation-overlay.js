@@ -145,6 +145,14 @@ function buildRoot() {
   whirlwindsCheckbox.type = 'checkbox'
   whirlwindsCheckbox.checked = true
   whirlwindsCheckbox.style.cssText = 'margin:0;accent-color:#3fb68b;'
+  whirlwindsCheckbox.addEventListener('change', function () {
+    if (hydrosCheckbox && !whirlwindsCheckbox.checked) {
+      hydrosCheckbox.checked = false
+      hydrosCheckbox.disabled = true
+    } else if (hydrosCheckbox) {
+      hydrosCheckbox.disabled = false
+    }
+  })
 
   var modeText = document.createElement('span')
   modeText.textContent = 'Use whirlwinds'

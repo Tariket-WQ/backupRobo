@@ -1,6 +1,11 @@
 const SWF_EVENT_TYPES = {
   PLAYER: 'player',
   PLAYER_POSITION: 'player_position',
+  INVASION_LIST_REQUEST: 'invasion_list_request',
+  INVASION_LIST: 'invasion_list',
+  INVASION_DETAIL_REQUEST: 'invasion_detail_request',
+  INVASION_DETAIL: 'invasion_detail',
+  INVASION_STATUS: 'invasion_status',
   CURRENCY: 'currency',
   DEEPSEA: 'deepsea',
   BONUSMAP_INFO: 'bonusmap_info',

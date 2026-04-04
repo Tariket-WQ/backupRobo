@@ -22,6 +22,7 @@ function createNavigationService(deps) {
   const state = {
     enabled: false,
     targetMapId: null,
+    finalTargetType: null,
     useWhirlwinds: true,
     useHydros: false,
     lastPlan: null,
@@ -45,6 +46,7 @@ function createNavigationService(deps) {
     return {
       enabled: state.enabled,
       targetMapId: state.targetMapId,
+      finalTargetType: state.finalTargetType,
       useWhirlwinds: state.useWhirlwinds,
       useHydros: state.useHydros,
       lastPlan: state.lastPlan,
@@ -67,6 +69,7 @@ function createNavigationService(deps) {
 
     state.enabled = false
     state.targetMapId = null
+    state.finalTargetType = null
     state.useWhirlwinds = true
     state.useHydros = false
     state.pendingTransition = null
@@ -124,6 +127,35 @@ function createNavigationService(deps) {
     if (converted) return converted
 
     return null
+  }
+
+  function resolveFinalTarget() {
+    if (state.finalTargetType !== 'harbour') return null
+
+    const worldState = worldNavigator.getState()
+    const currentMapObjects = Array.isArray(worldState?.currentMapObjects)
+      ? worldState.currentMapObjects
+      : []
+
+    const harbourObject = currentMapObjects.find((item) => {
+      const typeName = String(item?.typeName || '').toLowerCase()
+      return typeName.indexOf('harbour') >= 0 || typeName.indexOf('harbor') >= 0
+    })
+
+    if (!harbourObject) return null
+
+    const x = Number(harbourObject.x)
+    const y = Number(harbourObject.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+
+    return {
+      x,
+      y,
+      coordinateSpace: 'world',
+      source: 'final-harbour',
+      objectId: harbourObject.objectId ?? null,
+      objectTypeName: harbourObject.objectTypeName || harbourObject.typeName || null,
+    }
   }
 
   function resolveDirectionalSailTarget(planState) {
@@ -485,7 +517,45 @@ function createNavigationService(deps) {
       }
 
       if (planState.currentMapId === state.targetMapId) {
-        stop('Target reached')
+        const finalTarget = resolveFinalTarget()
+        if (!finalTarget) {
+          stop('Target reached')
+          return
+        }
+
+        const pos = getNormalizedPlayerPos()
+        const distance = pos ? Math.hypot(finalTarget.x - pos.x, finalTarget.y - pos.y) : null
+        if (Number.isFinite(distance) && distance <= MOVE_ARRIVAL_DISTANCE) {
+          state.lastCommandResult = {
+            ok: true,
+            completed: true,
+            reason: 'Target reached and final harbour reached',
+            target: finalTarget,
+            distance,
+          }
+          stop('Target reached')
+          return
+        }
+
+        if (!shouldDispatchMove()) {
+          state.lastCommandResult = {
+            ok: true,
+            finalApproach: true,
+            waitingToRetryMove: true,
+            retryInMs: Math.max(0, MOVE_RETRY_INTERVAL_MS - (Date.now() - state.lastMoveDispatchAt)),
+            target: finalTarget,
+            distance,
+          }
+          emitState()
+          return
+        }
+
+        await executeMove({
+          nextAction: null,
+          nextMapId: null,
+          targetWorldPosition: finalTarget,
+        })
+        emitState()
         return
       }
 
@@ -570,6 +640,7 @@ function createNavigationService(deps) {
 
   function start(input) {
     const targetMapId = Number(input && input.targetMapId)
+    const finalTargetType = typeof input?.finalTargetType === 'string' ? input.finalTargetType : null
     const useWhirlwinds = input?.useWhirlwinds !== false
     const useHydros = useWhirlwinds && input?.useHydros === true
     if (!Number.isInteger(targetMapId) || targetMapId < 1 || targetMapId > 32) {
@@ -578,6 +649,7 @@ function createNavigationService(deps) {
 
     state.enabled = true
     state.targetMapId = targetMapId
+    state.finalTargetType = finalTargetType
     state.useWhirlwinds = useWhirlwinds
     state.useHydros = useHydros
     state.lastError = null

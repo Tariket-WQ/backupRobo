@@ -22,6 +22,16 @@ var contactsById = new Map()
 var commandEntries = []
 var maxCommandEntries = 24
 
+function getRelationColor(entity) {
+  if (!entity || typeof entity !== 'object') return '#e7eef5'
+
+  if (entity.isHostile === true || Number(entity.relationState) === 2) return '#f87171'
+  if (entity.isNeutral === true || Number(entity.relationState) === 1) return '#facc15'
+  if (entity.isFriendly === true || Number(entity.relationState) === 0) return '#4ade80'
+
+  return '#e7eef5'
+}
+
 function parseEntitySnapshotPayload(payload) {
   var parsed = payload
 
@@ -47,6 +57,10 @@ function parseEntitySnapshotPayload(payload) {
       return {
         name: entity.displayName || '',
         id: String(entity.objectId),
+        relationState: typeof entity.relationState === 'number' ? entity.relationState : null,
+        isHostile: entity.isHostile === true,
+        isNeutral: entity.isNeutral === true,
+        isFriendly: entity.isFriendly === true,
       }
     })
     .filter(Boolean)
@@ -66,9 +80,10 @@ function renderContactList() {
 
   contactRows.innerHTML = entries.map(function (entry) {
     var safeName = escapeHtml((entry.name || '(no name)') + ' (' + entry.id + ')')
+    var color = getRelationColor(entry)
     return [
       '<div style="padding:9px 14px;border-top:1px solid rgba(255,255,255,0.05);font-size:12px;line-height:1.2;">',
-      '<div style="color:#e7eef5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">', safeName, '</div>',
+      '<div style="color:', color, ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">', safeName, '</div>',
       '</div>',
     ].join('')
   }).join('')

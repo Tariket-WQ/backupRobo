@@ -20,6 +20,7 @@ function createSwfEventService(deps) {
   const {
     radar,
     worldNavigator,
+    invasionService,
     notifyRenderer,
     sendOverlayLog,
   } = deps
@@ -97,6 +98,15 @@ function createSwfEventService(deps) {
       case SWF_EVENT_TYPES.PLAYER:
       case SWF_EVENT_TYPES.PLAYER_POSITION:
         worldNavigator.ingestWorldEvent(event)
+        emitGenericEvent(event)
+        return
+
+      case SWF_EVENT_TYPES.INVASION_LIST_REQUEST:
+      case SWF_EVENT_TYPES.INVASION_LIST:
+      case SWF_EVENT_TYPES.INVASION_DETAIL_REQUEST:
+      case SWF_EVENT_TYPES.INVASION_DETAIL:
+      case SWF_EVENT_TYPES.INVASION_STATUS:
+        Promise.resolve(invasionService?.ingestEvent?.(event)).catch(() => {})
         emitGenericEvent(event)
         return
 

@@ -7,6 +7,7 @@ const TABS = [
   { id: 'game', label: 'Game page' },
   { id: 'bot', label: 'Bot panel' },
   { id: 'radar', label: 'Radar' },
+  { id: 'invasions', label: 'Invasions' },
   { id: 'scheduler', label: 'Task scheduler' },
   { id: 'filters', label: 'Bot filters' },
   { id: 'accounts', label: 'Accounts' },
@@ -51,8 +52,27 @@ const SIDEBAR_ACTIONS = [
   { id: 'reload', label: 'Reload' },
   { id: 'clear_cache_reload', label: 'Clear Cache + F5' },
   { id: 'auto_navigation', label: 'Navigation' },
-  { id: 'toggle_radar_entities', label: 'Radar List' },
-  { id: 'toggle_radar_logs', label: 'Logs List' },
+  { id: 'toggle_invasions_overlay', label: 'Invasions' },
+  { id: 'toggle_radar_entities', label: 'Radar Log' },
+  { id: 'toggle_radar_logs', label: 'Logs Log' },
+]
+
+const BOT_MODES = [
+  {
+    id: 'full_pve',
+    label: 'Full PVE',
+    description: 'Farmea NPCs hostiles y no toca jugadores.',
+  },
+  {
+    id: 'pve_hostile_pvp',
+    label: 'PVE + PvP Hostil',
+    description: 'Farmea NPCs, pero si aparece un jugador hostil lo prioriza.',
+  },
+  {
+    id: 'pve_all_pvp',
+    label: 'Full PVE + PvP',
+    description: 'Prioriza jugadores hostiles o neutrales y, si no hay, sigue con NPCs.',
+  },
 ]
 
 function formatArgs(args) {
@@ -126,6 +146,25 @@ function App() {
     updates: 0,
     lastUpdateAt: '',
   })
+  const [invasionState, setInvasionState] = useState({
+    active: false,
+    invasions: [],
+    updatedAt: null,
+    requestLog: [],
+  })
+  const [botConfig, setBotConfig] = useState({
+    enabled: false,
+    mode: 'full_pve',
+    rangePx: 1600,
+    monsterTypeIds: [],
+    combat: {
+      mode: 'off',
+      currentTargetId: null,
+      lastAttackAt: 0,
+      lastDecision: null,
+    },
+  })
+  const [selectedBotMode, setSelectedBotMode] = useState('full_pve')
 
   const normalizedConsoleFilter = consoleFilter.trim().toLowerCase()
   const visibleConsoleEntries = normalizedConsoleFilter
@@ -138,6 +177,7 @@ function App() {
     let offConsole = () => {}
     let offRadar = () => {}
     let offNavigation = () => {}
+    let offInvasions = () => {}
 
     async function init() {
       if (!window.launcher) {
@@ -209,6 +249,15 @@ function App() {
         }
       })
 
+      offInvasions = window.launcher.on('invasions:state', (nextState) => {
+        setInvasionState(nextState || {
+          active: false,
+          invasions: [],
+          updatedAt: null,
+          requestLog: [],
+        })
+      })
+
       try {
         const radarState = await window.launcher.getRadarState()
         const nextContacts = Array.isArray(radarState?.entities)
@@ -231,6 +280,33 @@ function App() {
           setAutoNavPlan(nextNavigationState.lastPlan)
         }
       } catch (_) {}
+
+      try {
+        const nextInvasionState = await window.launcher.invasionsGetState()
+        setInvasionState(nextInvasionState || {
+          active: false,
+          invasions: [],
+          updatedAt: null,
+          requestLog: [],
+        })
+      } catch (_) {}
+
+      try {
+        const nextBotConfig = await window.launcher.autoAttackGet()
+        setBotConfig(nextBotConfig || {
+          enabled: false,
+          mode: 'full_pve',
+          rangePx: 1600,
+          monsterTypeIds: [],
+          combat: {
+            mode: 'off',
+            currentTargetId: null,
+            lastAttackAt: 0,
+            lastDecision: null,
+          },
+        })
+        setSelectedBotMode(nextBotConfig?.mode || 'full_pve')
+      } catch (_) {}
     }
 
     init()
@@ -241,6 +317,7 @@ function App() {
       offConsole()
       offRadar()
       offNavigation()
+      offInvasions()
       window.launcher?.panelResize({ top: 44, left: 0, right: 0, bottom: 22 })
       for (const timer of timeoutsRef.current) clearTimeout(timer)
       for (const timer of Object.values(intervalsRef.current)) clearInterval(timer)
@@ -298,6 +375,29 @@ function App() {
       clearInterval(interval)
     }
   }, [autoNavEnabled, autoNavTarget])
+
+  useEffect(() => {
+    if (!window.launcher?.autoAttackGet) return undefined
+
+    let cancelled = false
+
+    async function refreshBotState() {
+      try {
+        const nextBotConfig = await window.launcher.autoAttackGet()
+        if (!cancelled && nextBotConfig) {
+          setBotConfig(nextBotConfig)
+          setSelectedBotMode(nextBotConfig.mode || 'full_pve')
+        }
+      } catch (_) {}
+    }
+
+    refreshBotState()
+    const interval = setInterval(refreshBotState, 1000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     if (!window.launcher || typeof ResizeObserver === 'undefined') return undefined
@@ -445,6 +545,16 @@ function App() {
       }
       return
     }
+    if (actionId === 'toggle_invasions_overlay') {
+      setActiveTab('game')
+      try {
+        await window.launcher.execJS('window.dispatchEvent(new Event("zp:invasions-toggle"))')
+        setStatus('Invasions overlay toggled on the game page.')
+      } catch (_) {
+        setStatus('Invasions overlay toggle sent to the game page.')
+      }
+      return
+    }
     setStatus('Sidebar action not connected yet.')
   }
 
@@ -475,6 +585,28 @@ function App() {
     }
   }
 
+  async function handleInvasionsRefresh() {
+    if (!window.launcher?.invasionsRefresh) return
+    setBusyAction('invasions_refresh')
+    setStatus('Refreshing invasion state...')
+    try {
+      const nextState = await window.launcher.invasionsRefresh()
+      setInvasionState(nextState || {
+        active: false,
+        invasions: [],
+        updatedAt: null,
+        requestLog: [],
+      })
+      setLastResult(`Invasions refresh -> ${JSON.stringify(nextState)}`)
+      setStatus('Invasion refresh requested.')
+    } catch (error) {
+      setLastResult(`Invasions refresh error -> ${error.message}`)
+      setStatus(`Invasion refresh failed: ${error.message}`)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
   function handleAutoNavigationStop() {
     window.launcher?.navigationStop?.()
     setAutoNavEnabled(false)
@@ -483,6 +615,62 @@ function App() {
     setAutoNavModalOpen(false)
     setStatus('Auto navigation disabled.')
     setLastResult('Auto navigation stopped.')
+  }
+
+  async function handleBotStart() {
+    if (!window.launcher?.autoAttackSet) return
+    setBusyAction('bot_start')
+    try {
+      const nextBotConfig = await window.launcher.autoAttackSet({
+        enabled: true,
+        mode: selectedBotMode || 'full_pve',
+      })
+      setBotConfig(nextBotConfig)
+      const modeLabel = BOT_MODES.find((entry) => entry.id === (nextBotConfig?.mode || selectedBotMode))?.label || nextBotConfig?.mode || selectedBotMode
+      setStatus(`Bot iniciado en modo ${modeLabel}.`)
+      setLastResult(`Bot start -> ${JSON.stringify(nextBotConfig?.combat || nextBotConfig)}`)
+    } catch (error) {
+      setStatus(`No se pudo iniciar el bot: ${error.message}`)
+      setLastResult(`Bot start error -> ${error.message}`)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function handleBotStop() {
+    if (!window.launcher?.autoAttackSet) return
+    setBusyAction('bot_stop')
+    try {
+      const nextBotConfig = await window.launcher.autoAttackSet({
+        enabled: false,
+        mode: 'off',
+      })
+      setBotConfig(nextBotConfig)
+      setStatus('Bot detenido.')
+      setLastResult(`Bot stop -> ${JSON.stringify(nextBotConfig?.combat || nextBotConfig)}`)
+    } catch (error) {
+      setStatus(`No se pudo detener el bot: ${error.message}`)
+      setLastResult(`Bot stop error -> ${error.message}`)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function handleBotModeChange(nextMode) {
+    setSelectedBotMode(nextMode)
+    setBotConfig((current) => ({ ...current, mode: nextMode }))
+    if (!window.launcher?.autoAttackSet || botConfig.enabled !== true) return
+
+    try {
+      const nextBotConfig = await window.launcher.autoAttackSet({
+        mode: nextMode,
+        enabled: true,
+      })
+      setBotConfig(nextBotConfig)
+    } catch (error) {
+      setStatus(`No se pudo cambiar el modo del bot: ${error.message}`)
+      setLastResult(`Bot mode error -> ${error.message}`)
+    }
   }
 
   function renderOverlay() {
@@ -584,6 +772,201 @@ function App() {
 
     if (activeTab === 'radar') {
       return <Radar contacts={radarContacts} stats={radarStats} />
+    }
+
+    if (activeTab === 'invasions') {
+      return (
+        <div className="overlay-card bot-layout">
+          <div className="overlay-header">
+            <div>
+              <p className="eyebrow">Invasions</p>
+              <h2>Observed client state</h2>
+            </div>
+            <div className="status-strip">
+              <span>{invasionState.active ? 'Active' : 'Inactive'}</span>
+              <span>{invasionState.updatedAt ? new Date(invasionState.updatedAt).toLocaleTimeString() : 'No updates yet'}</span>
+              <button
+                type="button"
+                className="clear-button"
+                disabled={busyAction === 'invasions_refresh'}
+                onClick={handleInvasionsRefresh}
+              >
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          <div className="groups-grid">
+            {['Byrades', 'Kanassa', 'Skand'].map((label) => (
+              <section className="group-card" key={label}>
+                <div className="group-row">
+                  <strong>{label}</strong>
+                  <span>client mapping pending</span>
+                </div>
+                <p style={{ margin: 0, color: '#93a9b9', fontSize: '12px' }}>
+                  Showing raw client invasion data below without hard-binding names to `difficultId` yet.
+                </p>
+              </section>
+            ))}
+          </div>
+
+          <section className="log-panel">
+            <div className="log-panel-header">
+              <div>
+                <p className="eyebrow">Normalized State</p>
+                <h2>Known invasions</h2>
+              </div>
+              <div className="log-summary">
+                <span>{invasionState.invasions.length} entries</span>
+              </div>
+            </div>
+
+            <div className="log-list">
+              {invasionState.invasions.length === 0 ? (
+                <div className="log-empty">No invasion data yet. Use Refresh to request `requestInvasionList()`.</div>
+              ) : (
+                invasionState.invasions.map((entry) => (
+                  <article key={entry.difficultId} className="log-entry">
+                      <div className="log-meta">
+                        <span>difficultId {entry.difficultId}</span>
+                        <span>{entry.guildIslandStateLabel || `state ${entry.guildIslandState ?? '-'}`}</span>
+                        <span>secondsLeft {entry.stateSecondsLeft ?? '-'}</span>
+                      </div>
+                      <code>{JSON.stringify({
+                        difficultId: entry.difficultId,
+                        guildIslandState: entry.guildIslandState ?? null,
+                        guildIslandStateLabel: entry.guildIslandStateLabel ?? 'UNKNOWN',
+                        stateSecondsLeft: entry.stateSecondsLeft ?? null,
+                        theme: entry.theme ?? null,
+                      entranceHarbour: entry.entranceHarbour ?? null,
+                      guildLevel: entry.guildLevel ?? null,
+                      active: invasionState.active,
+                    })}</code>
+                  </article>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="log-panel">
+            <div className="log-panel-header">
+              <div>
+                <p className="eyebrow">Backend Logs</p>
+                <h2>Requests and detail completion</h2>
+              </div>
+              <div className="log-summary">
+                <span>{invasionState.requestLog?.length || 0} entries</span>
+              </div>
+            </div>
+
+            <div className="log-list">
+              {!invasionState.requestLog || invasionState.requestLog.length === 0 ? (
+                <div className="log-empty">Waiting for invasion requests and detail completions...</div>
+              ) : (
+                invasionState.requestLog.map((entry, index) => (
+                  <article key={`${entry.kind}-${entry.ts}-${index}`} className="log-entry">
+                    <div className="log-meta">
+                      <span>{new Date(entry.ts).toLocaleTimeString()}</span>
+                      <span>{entry.kind}</span>
+                      <span>{entry.difficultId ?? '-'}</span>
+                    </div>
+                    <code>{JSON.stringify(entry)}</code>
+                  </article>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )
+    }
+
+    if (activeTab === 'filters') {
+      const currentModeLabel = BOT_MODES.find((entry) => entry.id === selectedBotMode)?.label || selectedBotMode
+      const combatRuntime = botConfig.combat || {}
+      const lastDecision = combatRuntime.lastDecision || null
+
+      return (
+        <div className="overlay-card bot-layout">
+          <div className="overlay-header">
+            <div>
+              <p className="eyebrow">Bot Filters</p>
+              <h2>Start Bot</h2>
+            </div>
+            <div className="status-strip">
+              <span>{botConfig.enabled ? 'running' : 'stopped'}</span>
+              <span>{currentModeLabel || 'off'}</span>
+              <span>target {combatRuntime.currentTargetId ?? '-'}</span>
+            </div>
+          </div>
+
+          <div className="groups-grid">
+            {BOT_MODES.map((mode) => (
+              <section className={`group-card mode-card ${botConfig.mode === mode.id ? 'mode-card-active' : ''}`} key={mode.id}>
+                <label className="mode-option">
+                  <input
+                    type="radio"
+                    name="bot-mode"
+                    checked={selectedBotMode === mode.id}
+                    onChange={() => handleBotModeChange(mode.id)}
+                  />
+                  <div>
+                    <div className="group-row">
+                      <strong>{mode.label}</strong>
+                      <span>{selectedBotMode === mode.id ? 'selected' : 'idle'}</span>
+                    </div>
+                    <p className="mode-copy">{mode.description}</p>
+                  </div>
+                </label>
+              </section>
+            ))}
+          </div>
+
+          <section className="log-panel">
+            <div className="log-panel-header">
+              <div>
+                <p className="eyebrow">Combat Runtime</p>
+                <h2>Current state</h2>
+              </div>
+              <div className="log-summary">
+                <span>mode {combatRuntime.mode || 'off'}</span>
+                <span>range {botConfig.rangePx ?? '-'} px</span>
+                <span>monster types {(botConfig.monsterTypeIds || []).join(', ') || '-'}</span>
+              </div>
+            </div>
+
+            <div className="bot-actions-bar">
+              <button
+                type="button"
+                className="action-button submit-button"
+                disabled={busyAction === 'bot_start'}
+                onClick={handleBotStart}
+              >
+                <span>Start bot</span>
+                <small>{currentModeLabel}</small>
+              </button>
+              <button
+                type="button"
+                className="clear-button"
+                disabled={busyAction === 'bot_stop'}
+                onClick={handleBotStop}
+              >
+                Stop bot
+              </button>
+            </div>
+
+            <div className="log-list">
+              <article className="log-entry">
+                <div className="log-meta">
+                  <span>current target</span>
+                  <span>{combatRuntime.currentTargetId ?? '-'}</span>
+                  <span>last attack {combatRuntime.lastAttackAt ? new Date(combatRuntime.lastAttackAt).toLocaleTimeString() : '--:--:--'}</span>
+                </div>
+                <code>{lastDecision ? JSON.stringify(lastDecision) : 'Waiting for first combat selection...'}</code>
+              </article>
+            </div>
+          </section>
+        </div>
+      )
     }
 
     return (

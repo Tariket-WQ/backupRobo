@@ -67,9 +67,15 @@ const store = new Store({
       type: 'object',
       properties: {
         enabled:   { type: 'boolean', default: false },
+        mode: { type: 'string', default: 'full_pve' },
         allyNicks: { type: 'string', default: '' },
         rangePx:   { type: 'number', default: 1600 },
         useTcpAttack: { type: 'boolean', default: true },
+        monsterTypeIds: {
+          type: 'array',
+          items: { type: 'number' },
+          default: [],
+        },
         attackTemplateHex: { type: 'string', default: '' },
         attackTargetOffset: { type: 'number', default: -1 },
       },
