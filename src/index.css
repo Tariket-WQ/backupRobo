@@ -1,0 +1,112 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /*
+   * Fundos verde bem escuro; primary = branco levemente esverdeado (CTAs discretos).
+   * Verde de apoio só em ring/muted — sem #0ACC30 nos botões.
+   */
+  :root {
+    --background: 136 24% 7%;
+    --foreground: 132 12% 94%;
+    --card: 136 22% 10%;
+    --card-foreground: 132 10% 96%;
+    --popover: 136 22% 9%;
+    --popover-foreground: 132 10% 96%;
+    --primary: 132 12% 93%;
+    --primary-foreground: 136 28% 9%;
+    --secondary: 136 18% 13%;
+    --secondary-foreground: 132 8% 92%;
+    --muted: 136 16% 15%;
+    --muted-foreground: 132 8% 58%;
+    --accent: 136 20% 18%;
+    --accent-foreground: 132 15% 94%;
+    --destructive: 0 56% 48%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 136 14% 22%;
+    --input: 136 16% 16%;
+    --ring: 132 12% 42%;
+    --radius: 0.5rem;
+    --sidebar-background: 136 18% 13%;
+    --sidebar-foreground: 132 8% 92%;
+    --sidebar-primary: 132 12% 93%;
+    --sidebar-primary-foreground: 136 28% 9%;
+    --sidebar-accent: 136 20% 18%;
+    --sidebar-accent-foreground: 132 15% 94%;
+    --sidebar-border: 136 14% 22%;
+    --sidebar-ring: 132 12% 42%;
+  }
+
+  .dark {
+    --background: 136 24% 7%;
+    --foreground: 132 12% 94%;
+    --card: 136 22% 10%;
+    --card-foreground: 132 10% 96%;
+    --popover: 136 22% 9%;
+    --popover-foreground: 132 10% 96%;
+    --primary: 132 12% 93%;
+    --primary-foreground: 136 28% 9%;
+    --secondary: 136 18% 13%;
+    --secondary-foreground: 132 8% 92%;
+    --muted: 136 16% 15%;
+    --muted-foreground: 132 8% 58%;
+    --accent: 136 20% 18%;
+    --accent-foreground: 132 15% 94%;
+    --destructive: 0 56% 48%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 136 14% 22%;
+    --input: 136 16% 16%;
+    --ring: 132 12% 42%;
+    --sidebar-background: 136 18% 13%;
+    --sidebar-foreground: 132 8% 92%;
+    --sidebar-primary: 132 12% 93%;
+    --sidebar-primary-foreground: 136 28% 9%;
+    --sidebar-accent: 136 20% 18%;
+    --sidebar-accent-foreground: 132 15% 94%;
+    --sidebar-border: 136 14% 22%;
+    --sidebar-ring: 132 12% 42%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: 'rlig' 1, 'calt' 1;
+  }
+}
+
+/* Sidebar colapsada: text ticker infinito (translateX; -webkit para Electron/Chromium). */
+.sidebar-marquee-stage {
+  position: relative;
+  height: 100%;
+  min-height: 120px;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Roda a faixa horizontal para o deslize seguir o eixo vertical da barra estreita. */
+.sidebar-marquee-rotated {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  width: max-content;
+  max-width: none;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  transform-origin: center center;
+}
+
+/* Trilho animado via JS (translate3d) — ver CollapsedSidebarMarquee.tsx */
+.sidebar-marquee-track-h {
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.sidebar-marquee-txt {
+  flex-shrink: 0;
+}

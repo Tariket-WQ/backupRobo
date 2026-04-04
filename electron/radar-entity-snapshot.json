@@ -1,0 +1,21 @@
+{
+  "type": "entity_snapshot",
+  "entities": [
+    {
+      "displayName": "ƳƛƜƝƖƝƓ",
+      "objectId": 1406911,
+      "x": 357,
+      "y": 8001,
+      "nextX": 650,
+      "nextY": 8346
+    },
+    {
+      "displayName": "Panzerschild",
+      "objectId": 1000389412,
+      "x": 690,
+      "y": 8304,
+      "nextX": 1262,
+      "nextY": 6624
+    }
+  ]
+}
